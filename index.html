@@ -213,4 +213,23 @@ $("#file").onchange=async e=>{const file=e.target.files[0];if(!file)return;try{c
   if(confirm("Replace your present data with this backup?")){D=Object.assign(fresh(),d);save();route()}}catch(x){alert("This is not a valid backup file.")}e.target.value=""};
 $("#reset").onclick=()=>{if(confirm("Delete ALL your practice data?")){D=fresh();save();route()}};
 route();
+// ---- common login. A basic lock only: a public web page cannot keep secrets ----
+const LOGIN_USER="teacher";
+const LOGIN_CODE="195bc092dcdbac628ec543a5f8d177d170243ba3bf9692a483431b8075179a7b";   // code of the password
+const codeOf=async t=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(t)))].map(b=>b.toString(16).padStart(2,"0")).join("");
+let ok=false;try{ok=sessionStorage.getItem("myerp-in")===LOGIN_CODE}catch(e){}
+const out=document.createElement("button");out.textContent="Logout";$("header").appendChild(out);
+out.onclick=()=>{try{sessionStorage.removeItem("myerp-in")}catch(e){}location.reload()};
+if(!ok){
+  const app=[$("header"),$(".wrap")];app.forEach(x=>x.style.display="none");
+  const box=document.createElement("div");box.style.cssText="max-width:320px;margin:60px auto;background:#fff;padding:20px;border-top:4px solid #c2703d";
+  box.innerHTML=`<h2>My ERP Login</h2><form id="lf"><input id="lu" placeholder="Username" required style="width:100%"><input id="lp" type="password" placeholder="Password" required style="width:100%"><button>Login</button></form>
+  <p id="le" style="color:#a33"></p><details><summary>Teacher: change password</summary><input id="np" placeholder="New password" style="width:100%"><button id="mk" type="button">Make code</button><p id="nc" style="word-break:break-all"></p></details>`;
+  document.body.appendChild(box);
+  $("#lf").onsubmit=async e=>{e.preventDefault();
+    if($("#lu").value.trim().toLowerCase()===LOGIN_USER&&await codeOf($("#lp").value)===LOGIN_CODE){
+      try{sessionStorage.setItem("myerp-in",LOGIN_CODE)}catch(x){}box.remove();app.forEach(x=>x.style.display="")}
+    else $("#le").textContent="Wrong username or password."};
+  $("#mk").onclick=async()=>{$("#nc").textContent=$("#np").value.length<6?"Use 6 or more characters.":await codeOf($("#np").value)};
+}
 </script></body></html>
