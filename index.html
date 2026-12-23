@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>My ERP - Student Practice</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px Segoe UI,Arial;background:#f3f5f2;color:#22312b}
+header{background:#24463c;color:#fff;padding:8px 14px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}header b{font-size:19px;margin-right:auto}
+.wrap{display:flex;flex-wrap:wrap}nav{width:215px;background:#fff;border-right:1px solid #cfd8d2;min-height:88vh;padding:10px}
+summary{cursor:pointer;font-weight:600;padding:6px}nav a{display:block;padding:5px 5px 5px 20px;color:#22312b;text-decoration:none}nav a.on,nav a:hover{background:#e3eee7}
+nav small{color:#8a5a2b;margin-right:6px}main{flex:1;min-width:300px;padding:18px;overflow-x:auto}h2{margin-top:0;border-bottom:3px solid #c2703d;padding-bottom:6px}
+table{border-collapse:collapse;background:#fff;width:100%;margin-bottom:12px}th,td{border:1px solid #d5ddd7;padding:7px;text-align:left}th{background:#e3eee7}
+input,select{padding:6px;margin:3px;border:1px solid #aebbb3;border-radius:3px}button{padding:7px 12px;background:#2f6b57;color:#fff;border:0;border-radius:3px;cursor:pointer}
+fieldset{background:#fff;border:1px solid #cfd8d2;margin:0 0 12px}.card{display:inline-block;background:#fff;padding:14px 22px;margin:5px;border-top:4px solid #c2703d}.card h3{margin:0;font-size:22px}
+.two{display:flex;gap:12px;flex-wrap:wrap}.two>div{flex:1;min-width:260px}@media print{header,nav,form,button{display:none}}
+</style></head><body>
+<header><b>My ERP</b><input id="code" placeholder="Code, e.g. MM01" size="14"><button id="go">Go</button>
+<button id="backup">Download backup</button><button id="restore">Restore</button><button id="reset">Clear all</button><input type="file" id="file" accept=".json" hidden></header>
+<div class="wrap"><nav id="nav"></nav><main id="main"></main></div>
+<script>
+const KEY="myerp-v1", $=s=>document.querySelector(s);
+const GROUPS={"Capital Account":"LB","Loans (Liability)":"LB","Current Liabilities":"LB","Sundry Creditors":"LB","Duties & Taxes":"LB",
+"Fixed Assets":"AB","Investments":"AB","Current Assets":"AB","Sundry Debtors":"AB","Cash-in-Hand":"AB","Bank Accounts":"AB",
+"Sales Accounts":"IT","Direct Incomes":"IT","Opening Stock":"ET","Purchase Accounts":"ET","Direct Expenses":"ET","Indirect Incomes":"IP","Indirect Expenses":"EP"};
+const DEFAULTS="Cash:Cash-in-Hand,Bank:Bank Accounts,Capital:Capital Account,Drawings:Capital Account,Sales:Sales Accounts,Sales Return:Sales Accounts,Purchases:Purchase Accounts,Purchase Return:Purchase Accounts,Wages:Direct Expenses,Carriage Inwards:Direct Expenses,Opening Stock:Opening Stock,Salaries:Indirect Expenses,Rent:Indirect Expenses,Electricity:Indirect Expenses,Depreciation:Indirect Expenses,Discount Allowed:Indirect Expenses,Discount Received:Indirect Incomes,Commission Received:Indirect Incomes,Furniture:Fixed Assets,Machinery:Fixed Assets,Input CGST:Duties & Taxes,Input SGST:Duties & Taxes,Input IGST:Duties & Taxes,Output CGST:Duties & Taxes,Output SGST:Duties & Taxes,Output IGST:Duties & Taxes";
+const fresh=()=>({next:1,closing:0,vouchers:[],ledgers:DEFAULTS.split(",").map(x=>{const[n,g]=x.split(":");return{name:n,grp:g,opening:0}}),
+items:[],vendors:[],purchases:[],issues:[],customers:[],sales:[],departments:[],employees:[],attendance:[],leaves:[]});
+let D=fresh();
+try{const s=JSON.parse(localStorage.getItem(KEY));if(s&&s.ledgers)D=Object.assign(fresh(),s)}catch(e){}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(D))}catch(e){alert("Could not save in this browser. Download a backup.")}};
+const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt=n=>(Math.round(n*100)/100).toLocaleString("en-IN",{minimumFractionDigits:2,maximumFractionDigits:2});
+const today=()=>new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
+const table=(h,rows)=>`<table><tr>${h.map(x=>`<th>${x}</th>`).join("")}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join("")}</tr>`).join("")}</table>`;
+const opts=(list,sel)=>`<option value="">-- select --</option>`+list.map(([v,t])=>`<option value="${esc(v)}" ${String(v)===String(sel)?"selected":""}>${esc(t)}</option>`).join("");
+
+// ---- simple record screens: [field, label, type] ----
+const M={items:["Material Master",[["name","Name"],["unit","Unit"],["reorder","Reorder level","number"]]],
+vendors:["Vendors",[["name","Name"],["phone","Phone"],["city","City"]]],
+purchases:["Goods Receipt",[["date","Date","date"],["vendor","Vendor","@vendors"],["item","Material","@items"],["qty","Qty","number"],["rate","Rate","number"]]],
+issues:["Goods Issue",[["date","Date","date"],["item","Material","@items"],["dept","Department","@departments"],["qty","Qty","number"]]],
+customers:["Customers",[["name","Name"],["phone","Phone"],["city","City"]]],
+sales:["Sales",[["date","Date","date"],["customer","Customer","@customers"],["item","Material","@items"],["qty","Qty","number"],["rate","Rate","number"]]],
+departments:["Departments",[["name","Name"],["head","Head"]]],
+employees:["Employees",[["name","Name"],["dept","Department","@departments"],["salary","Monthly salary","number"]]],
+attendance:["Attendance",[["date","Date","date"],["emp","Employee","@employees"],["status","Status","Present|Absent|Half day|Leave"]]],
+leaves:["Leave Requests",[["emp","Employee","@employees"],["from","From","date"],["to","To","date"],["reason","Reason"],["status","Status","Pending|Approved|Rejected"]]]};
+
+// FIFO: receipts and issues replayed in date order, oldest stock leaves first
+function fifo(id,data=D){
+  const moves=[...data.purchases.filter(x=>x.item==id).map(x=>({...x,k:0})),...data.sales.filter(x=>x.item==id).map(x=>({...x,k:1,type:"Sale"})),
+    ...data.issues.filter(x=>x.item==id).map(x=>({...x,k:1,type:"Issue"}))].sort((a,b)=>a.date.localeCompare(b.date)||a.k-b.k||a.id-b.id);
+  const layers=[],used=[];let short=false;
+  for(const m of moves){
+    if(!m.k){layers.push({date:m.date,qty:+m.qty,rate:+m.rate});continue}
+    let need=+m.qty,cost=0;
+    while(need>1e-9&&layers.length){const t=Math.min(need,layers[0].qty);cost+=t*layers[0].rate;layers[0].qty-=t;need-=t;if(layers[0].qty<=1e-9)layers.shift()}
+    if(need>1e-9)short=true;used.push({date:m.date,type:m.type,qty:+m.qty,cost});
+  }
+  return{layers,used,short,qty:layers.reduce((s,l)=>s+l.qty,0),value:layers.reduce((s,l)=>s+l.qty*l.rate,0)};
+}
+const stockOk=data=>data.items.every(i=>!fifo(i.id,data).short);
+const nameOf=(tbl,id)=>{const r=D[tbl].find(x=>x.id==id);return r?r.name:"(deleted)"};
+
+function records(key,editId){
+  const[title,fields]=M[key],rec=D[key].find(x=>x.id==editId)||{};
+  const input=([f,l,t="text"])=>{const v=rec[f]??(t==="date"?today():"");
+    if(t[0]==="@")return`<select name="${f}" required>${opts(D[t.slice(1)].map(x=>[x.id,x.name]),v)}</select>`;
+    if(t.includes("|"))return`<select name="${f}" required>${opts(t.split("|").map(x=>[x,x]),v)}</select>`;
+    return`<input name="${f}" type="${t}" ${t==="number"?'step="any" min="0"':""} value="${esc(v)}" required>`};
+  $("#main").innerHTML=`<h2>${title}</h2><form id="f"><fieldset>${fields.map(x=>`<label>${x[1]} ${input(x)}</label> `).join("")}</fieldset><button>${editId?"Update":"Add"}</button></form><br>`+
+    table([...fields.map(x=>x[1]),"Action"],D[key].slice().reverse().map(r=>[...fields.map(([f,,t="text"])=>esc(t[0]==="@"?nameOf(t.slice(1),r[f]):r[f])),
+    `<button data-edit="${r.id}">Edit</button> <button data-del="${r.id}">Delete</button>`]));
+  $("#f").onsubmit=e=>{e.preventDefault();const o=Object.fromEntries(new FormData(e.target));o.id=editId||D.next;
+    if("qty"in o&&!(+o.qty>0))return alert("Quantity must be above zero.");
+    if(o.from&&o.to<o.from)return alert("To date is before from date.");
+    const copy=JSON.parse(JSON.stringify(D));if(editId)copy[key][copy[key].findIndex(x=>x.id==editId)]=o;else{copy[key].push(o);copy.next++}
+    if(!stockOk(copy))return alert("Not enough stock on that date.");D=copy;save();records(key)};
+  $("#main").querySelectorAll("[data-edit]").forEach(b=>b.onclick=()=>records(key,+b.dataset.edit));
+  $("#main").querySelectorAll("[data-del]").forEach(b=>b.onclick=()=>{const id=+b.dataset.del;
+    if(Object.entries(M).some(([k,[,fl]])=>fl.some(([f,,t])=>t==="@"+key&&D[k].some(r=>r[f]==id))))return alert("This record is used elsewhere.");
+    if(!confirm("Delete this record?"))return;const copy=JSON.parse(JSON.stringify(D));copy[key]=copy[key].filter(x=>x.id!==id);
+    if(!stockOk(copy))return alert("Cannot delete: this stock has been used.");D=copy;save();records(key)});
+}
+
+function stock(){
+  $("#main").innerHTML="<h2>Stock and FIFO Valuation</h2><p>The oldest stock is used first.</p>"+(D.items.map(i=>{const s=fifo(i.id);
+    return`<fieldset><legend>${esc(i.name)}: ${s.qty} ${esc(i.unit)}, value ${fmt(s.value)} ${s.qty<=+i.reorder?"(low stock)":""}</legend>Layers left`+
+    table(["Received","Qty","Rate","Value"],s.layers.map(l=>[l.date,l.qty,fmt(l.rate),fmt(l.qty*l.rate)]))+"Used"+
+    table(["Date","Type","Qty","FIFO cost"],s.used.map(u=>[u.date,u.type,u.qty,fmt(u.cost)]))+"</fieldset>"}).join("")||"<p>Add materials and goods receipts first.</p>");
+}
+
+function payroll(month=today().slice(0,7)){
+  const rows=D.employees.map(e=>{const count=s=>new Set(D.attendance.filter(a=>a.emp==e.id&&a.status===s&&a.date.startsWith(month)).map(a=>a.date)).size;
+    const ab=count("Absent"),half=count("Half day");return[esc(e.name),fmt(+e.salary),ab,half,fmt(Math.max(0,e.salary-e.salary/30*(ab+half/2)))]});
+  $("#main").innerHTML=`<h2>Payroll</h2><input type="month" id="m" value="${month}">`+table(["Employee","Salary","Absent","Half days","Net pay"],rows)+"<p>Salary less salary/30 per absent day, half for a half day.</p>";
+  $("#m").onchange=e=>payroll(e.target.value);
+}
+
+// ---- accounts: amounts in paise, debit positive, credit negative ----
+const balance=n=>D.ledgers.find(l=>l.name===n).opening+D.vouchers.reduce((s,v)=>s+v.lines.reduce((t,[l,a])=>t+(l===n?a:0),0),0);
+const rs=p=>fmt(p/100), drcr=p=>p?rs(Math.abs(p))+(p>0?" Dr":" Cr"):"0.00";
+const isMoney=n=>["Cash-in-Hand","Bank Accounts"].includes(D.ledgers.find(l=>l.name===n).grp);
+const ledOpts=(groups,sel)=>opts(D.ledgers.filter(l=>!groups||groups.includes(l.grp)).map(l=>[l.name,l.name]),sel);
+function addVoucher(date,type,narration,lines){D.vouchers.push({id:D.next++,date,type,narration,lines});save()}
+
+function ledgers(){
+  $("#main").innerHTML=`<h2>Ledgers</h2><form id="f"><input name="name" placeholder="Account name" required><select name="grp" required>${opts(Object.keys(GROUPS).map(g=>[g,g]))}</select>
+  <input name="opening" type="number" step="0.01" min="0" placeholder="Opening"><select name="side"><option>Dr</option><option>Cr</option></select><button>Create</button></form>`+
+  table(["Account","Group","Balance"],D.ledgers.map(l=>[esc(l.name),l.grp,drcr(balance(l.name))]));
+  $("#f").onsubmit=e=>{e.preventDefault();const o=Object.fromEntries(new FormData(e.target)),name=o.name.trim();
+    if(!name||D.ledgers.some(l=>l.name.toLowerCase()===name.toLowerCase()))return alert("Enter a new account name.");
+    D.ledgers.push({name,grp:o.grp,opening:Math.round(+o.opening*100)*(o.side==="Dr"?1:-1)});save();ledgers()};
+}
+
+function checkVoucher(type,lines){
+  if(lines.length<2)return"Enter at least one debit and one credit.";
+  if(lines.reduce((s,l)=>s+l[1],0)!==0)return"Total debit and total credit are not equal.";
+  const dr=lines.filter(l=>l[1]>0).map(l=>isMoney(l[0])),cr=lines.filter(l=>l[1]<0).map(l=>isMoney(l[0]));
+  if(type==="Contra"&&![...dr,...cr].every(x=>x))return"Contra is only between Cash and Bank.";
+  if(type==="Receipt"&&!dr.includes(true))return"In a Receipt, debit Cash or Bank.";
+  if(type==="Payment"&&!cr.includes(true))return"In a Payment, credit Cash or Bank.";
+  if(type==="Journal"&&[...dr,...cr].includes(true))return"Journal cannot use Cash or Bank.";
+}
+function voucher(){
+  const row=i=>`<tr><td><select name="side${i}"><option ${i?"":"selected"}>Dr</option><option ${i?"selected":""}>Cr</option></select></td><td><select name="led${i}">${ledOpts()}</select></td><td><input name="amt${i}" type="number" step="0.01" min="0"></td></tr>`;
+  $("#main").innerHTML=`<h2>Voucher Entry</h2><form id="f">Type <select name="type"><option>Receipt</option><option>Payment</option><option>Contra</option><option>Journal</option></select>
+  Date <input type="date" name="date" value="${today()}" required><table><tr><th>Dr/Cr</th><th>Account</th><th>Amount</th></tr>${[0,1,2,3,4].map(row).join("")}</table>
+  <input name="narration" placeholder="Narration" size="40"> <button>Save voucher</button></form>`;
+  $("#f").onsubmit=e=>{e.preventDefault();const o=Object.fromEntries(new FormData(e.target)),lines=[];
+    for(let i=0;i<5;i++){const l=o["led"+i],a=Math.round(+o["amt"+i]*100);if(!l&&!a)continue;if(!l||!(a>0))return alert("Each line needs an account and amount.");lines.push([l,o["side"+i]==="Dr"?a:-a])}
+    const err=checkVoucher(o.type,lines);if(err)return alert(err);addVoucher(o.date,o.type,o.narration,lines);alert(o.type+" saved.");voucher()};
+}
+
+function gstLines(kind,party,account,taxable,rate,inter){
+  const input=kind==="Purchase"||kind==="Debit Note",side=input?"Input":"Output";
+  const taxes=inter?[[side+" IGST",Math.round(taxable*rate/100)]]:["CGST","SGST"].map(t=>[side+" "+t,Math.round(taxable*rate/200)]);
+  const total=taxable+taxes.reduce((s,t)=>s+t[1],0);
+  let lines=[[account,taxable],...taxes.filter(t=>t[1]),[party,-total]];
+  if(kind==="Sales"||kind==="Debit Note")lines=lines.map(([l,a])=>[l,-a]);
+  return lines;
+}
+function gstInvoice(){
+  $("#main").innerHTML=`<h2>GST Invoice</h2><p>Create credit customers and suppliers under Ledgers first.</p><form id="f">
+  <p>Type <select name="kind"><option>Purchase</option><option>Sales</option><option value="Debit Note">Debit Note (purchase return)</option><option value="Credit Note">Credit Note (sales return)</option></select>
+  Date <input type="date" name="date" value="${today()}" required></p>
+  <p>Party / Cash / Bank <select name="party" required>${ledOpts(["Cash-in-Hand","Bank Accounts","Sundry Debtors","Sundry Creditors"])}</select></p>
+  <p>Sales / Purchase account <select name="account" required>${ledOpts(["Sales Accounts","Purchase Accounts","Fixed Assets"])}</select></p>
+  <p>Taxable value <input name="taxable" type="number" step="0.01" min="0.01" required> GST % <select name="rate"><option>18</option><option>5</option><option>40</option><option>3</option><option>0</option></select>
+  <select name="place"><option value="intra">Within state (CGST+SGST)</option><option value="inter">Other state (IGST)</option></select></p>
+  <input name="narration" placeholder="Invoice no. / narration"> <button>Save invoice</button></form>`;
+  $("#f").onsubmit=e=>{e.preventDefault();const o=Object.fromEntries(new FormData(e.target)),grp=D.ledgers.find(l=>l.name===o.account).grp;
+    const sale=o.kind==="Sales"||o.kind==="Credit Note";
+    if(sale?grp!=="Sales Accounts":grp==="Sales Accounts")return alert("Choose a "+(sale?"sales":"purchase")+" account.");
+    addVoucher(o.date,o.kind,o.narration,gstLines(o.kind,o.party,o.account,Math.round(o.taxable*100),+o.rate,o.place==="inter"));alert("Invoice saved.");gstInvoice()};
+}
+const sorted=()=>D.vouchers.slice().sort((a,b)=>a.date.localeCompare(b.date)||a.id-b.id);
+function daybook(){
+  const rows=[];sorted().forEach(v=>v.lines.forEach(([l,a],i)=>rows.push([i?"":v.date,i?"":v.type,(a<0?"To ":"")+esc(l)+(i===v.lines.length-1&&v.narration?`<br><i>(${esc(v.narration)})</i>`:""),a>0?rs(a):"",a<0?rs(-a):"",i?"":`<button data-v="${v.id}">Delete</button>`])));
+  $("#main").innerHTML="<h2>Day Book</h2>"+table(["Date","Type","Particulars","Debit","Credit",""],rows);
+  $("#main").querySelectorAll("[data-v]").forEach(b=>b.onclick=()=>{if(confirm("Delete voucher?")){D.vouchers=D.vouchers.filter(v=>v.id!=b.dataset.v);save();daybook()}});
+}
+function trial(){
+  const rows=D.ledgers.map(l=>[l.name,balance(l.name)]).filter(r=>r[1]),dr=rows.reduce((s,r)=>s+Math.max(r[1],0),0),cr=rows.reduce((s,r)=>s+Math.max(-r[1],0),0);
+  $("#main").innerHTML="<h2>Trial Balance</h2>"+table(["Account","Debit","Credit"],[...rows.map(([n,b])=>[esc(n),b>0?rs(b):"",b<0?rs(-b):""]),["<b>Total</b>",rs(dr),rs(cr)]]);
+}
+function statements(){
+  const pick=(code)=>D.ledgers.filter(l=>GROUPS[l.grp]===code).map(l=>[l.name,balance(l.name)*("EA".includes(code[0])?1:-1)]).filter(r=>r[1]);
+  const sum=r=>r.reduce((s,x)=>s+x[1],0),c=D.closing;
+  const tdr=pick("ET"),tcr=pick("IT");if(c)tcr.push(["Closing Stock",c]);const gross=sum(tcr)-sum(tdr);
+  const pdr=pick("EP"),pcr=pick("IP"),net=gross+sum(pcr)-sum(pdr);
+  const liab=pick("LB"),assets=pick("AB");if(c)assets.push(["Closing Stock",c]);if(net)liab.push([net>0?"Net Profit":"Less: Net Loss",net]);
+  const diff=D.ledgers.reduce((s,l)=>s+l.opening,0);if(diff>0)liab.push(["Difference in opening balances",diff]);if(diff<0)assets.push(["Difference in opening balances",-diff]);
+  return{gross,net,liab,assets,sum,
+    trading:[[...tdr,...(gross>0?[["Gross Profit c/d",gross]]:[])],[...tcr,...(gross<0?[["Gross Loss c/d",-gross]]:[])]],
+    pl:[[...(gross<0?[["Gross Loss b/d",-gross]]:[]),...pdr,...(net>0?[["Net Profit",net]]:[])],[...(gross>0?[["Gross Profit b/d",gross]]:[]),...pcr,...(net<0?[["Net Loss",-net]]:[])]]};
+}
+const two=(a,b,l,r,sum)=>`<div class="two">${[[a,l],[b,r]].map(([h,rows])=>"<div>"+table([h,"Amount"],[...rows.map(([n,v])=>[esc(n),rs(v)]),["<b>Total</b>","<b>"+rs(sum(rows))+"</b>"]])+"</div>").join("")}</div>`;
+function profit(){
+  const s=statements();
+  $("#main").innerHTML=`<h2>Trading Account</h2><p>Closing stock <input id="c" type="number" step="0.01" min="0" value="${D.closing/100}"> <button id="u">Update</button></p>`+
+    two("Dr","Cr",...s.trading,s.sum)+"<h2>Profit and Loss Account</h2>"+two("Dr","Cr",...s.pl,s.sum);
+  $("#u").onclick=()=>{D.closing=Math.max(0,Math.round(+$("#c").value*100)||0);save();profit()};
+}
+function sheet(){const s=statements();$("#main").innerHTML="<h2>Balance Sheet</h2>"+two("Liabilities","Assets",s.liab,s.assets,s.sum)}
+function gst(){
+  const inp={},out={},used=[];["CGST","SGST","IGST"].forEach(h=>{inp[h]=Math.max(0,balance("Input "+h));out[h]=Math.max(0,-balance("Output "+h))});
+  const credit={...inp},due={...out};
+  [["IGST","IGST"],["IGST","CGST"],["IGST","SGST"],["CGST","CGST"],["CGST","IGST"],["SGST","SGST"],["SGST","IGST"]].forEach(([c,d])=>{const a=Math.min(credit[c],due[d]);if(a>0){credit[c]-=a;due[d]-=a;used.push(["Input "+c,"Output "+d,rs(a)])}});
+  $("#main").innerHTML="<h2>GST Summary</h2>"+table(["Tax","Output","Input credit","Pay in cash","Carried forward"],["CGST","SGST","IGST"].map(h=>[h,rs(out[h]),rs(inp[h]),rs(due[h]),rs(credit[h])]))+"<h3>Set-off</h3>"+table(["Credit","Used against","Amount"],used)+"<p>Simplified practice view.</p>";
+}
+function practice(){
+  const q=["Receipt: started business with cash 5,00,000","Contra: deposited 3,00,000 into bank","Ledgers: create Kumar Traders (Sundry Creditors) and Ravi Stores (Sundry Debtors)","GST Purchase: 1,00,000 + 18% from Kumar Traders, within state","GST Sales: 1,50,000 + 18% to Ravi Stores, within state","Payment: rent 10,000 by cash","Payment: salaries 20,000 by bank","Receipt: 1,00,000 from Ravi Stores into bank","Payment: furniture 40,000 by bank, then Journal: depreciation 4,000 on furniture","Trading Account: closing stock 20,000"];
+  $("#main").innerHTML=`<h2>Practice Exercise</h2><ol>${q.map(x=>`<li>${x}</li>`).join("")}</ol><details><summary>Check answers</summary><p>Gross Profit 70,000 | Net Profit 36,000 | Balance Sheet total 6,63,000 | GST payable: CGST 4,500 and SGST 4,500</p></details>`;
+}
+function home(){
+  const card=(n,v)=>`<div class="card">${n}<h3>${v}</h3></div>`;
+  $("#main").innerHTML="<h2>Home</h2>"+card("Materials",D.items.length)+card("Stock value (FIFO)",fmt(D.items.reduce((s,i)=>s+fifo(i.id).value,0)))+card("Employees",D.employees.length)+card("Vouchers",D.vouchers.length)+
+  "<p>Your work is saved only in this browser on this device. Use <b>Download backup</b> after every session.</p>";
+}
+
+const rec=k=>()=>records(k);
+const MENU=[["Materials (MM)",[["MM01","Material Master",rec("items")],["MM02","Vendors",rec("vendors")],["MM03","Goods Receipt",rec("purchases")],["MM04","Goods Issue",rec("issues")],["MM05","Stock and FIFO",stock]]],
+["Sales (SD)",[["SD01","Customers",rec("customers")],["SD02","Sales",rec("sales")]]],
+["Human Resources (HR)",[["HR01","Departments",rec("departments")],["HR02","Employees",rec("employees")],["HR03","Attendance",rec("attendance")],["HR04","Leave Requests",rec("leaves")],["HR05","Payroll",()=>payroll()]]],
+["Accounts (FI)",[["FI01","Ledgers",ledgers],["FI02","Voucher Entry",voucher],["FI03","GST Invoice",gstInvoice],["FI04","Day Book",daybook],["FI05","Trial Balance",trial],["FI06","Trading and P&L",profit],["FI07","Balance Sheet",sheet],["FI08","GST Summary",gst],["FI09","Practice Exercise",practice]]]];
+const SCREENS={HOME:home};MENU.forEach(([,r])=>r.forEach(([c,,f])=>SCREENS[c]=f));
+$("#nav").innerHTML='<a href="#HOME">Home</a>'+MENU.map(([t,r])=>`<details><summary>${t}</summary>${r.map(([c,n])=>`<a href="#${c}"><small>${c}</small>${n}</a>`).join("")}</details>`).join("");
+function route(){const c=location.hash.slice(1),key=SCREENS[c]?c:"HOME";
+  document.querySelectorAll("nav a").forEach(a=>{const on=a.hash==="#"+key;a.className=on?"on":"";if(on&&a.parentElement.tagName==="DETAILS")a.parentElement.open=true});SCREENS[key]()}
+window.addEventListener("hashchange",route);
+$("#go").onclick=()=>{const c=$("#code").value.trim().toUpperCase();if(SCREENS[c])location.hash=c;else alert("Unknown code.")};
+$("#backup").onclick=()=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(D)],{type:"application/json"}));a.download="myerp-backup-"+today()+".json";a.click()};
+$("#restore").onclick=()=>$("#file").click();
+$("#file").onchange=async e=>{const file=e.target.files[0];if(!file)return;try{const d=JSON.parse(await file.text());if(!Array.isArray(d.ledgers)||!Array.isArray(d.vouchers))throw 0;
+  if(confirm("Replace your present data with this backup?")){D=Object.assign(fresh(),d);save();route()}}catch(x){alert("This is not a valid backup file.")}e.target.value=""};
+$("#reset").onclick=()=>{if(confirm("Delete ALL your practice data?")){D=fresh();save();route()}};
+route();
+</script></body></html>
